@@ -1,0 +1,5 @@
+# Nota: fdb pode precisar ser instalado separadamente devido a problemas de compatibilidade
+pinecone==5.4.2
+python-dotenv==1.0.1
+mistralai==1.9.3
+tqdm==4.66.1
