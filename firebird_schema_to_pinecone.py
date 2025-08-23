@@ -2001,8 +2001,8 @@ def upload_to_pinecone(pc, index_name, data):
 
     index = pc.Index(index_name)
 
-    # Upload em lotes
-    batch_size = 50
+    # Upload em lotes menores
+    batch_size = 25
     for i in tqdm(range(0, len(data), batch_size), desc="Carregando no Pinecone"):
         batch = data[i:i + batch_size]
         try:
@@ -2013,6 +2013,7 @@ def upload_to_pinecone(pc, index_name, data):
             logger.error(f"Erro ao carregar lote {i // batch_size + 1}: {e}")
 
     logger.info(f"Total de {len(data)} objetos carregados no Pinecone.")
+
 
 
 def initialize_openai():
@@ -2026,7 +2027,7 @@ def initialize_openai():
     return client
 
 
-def generate_embeddings_batch(client, texts, batch_size=16):
+def generate_embeddings_batch(client, texts, batch_size=8):
     """Geração de embeddings em lotes usando OpenAI."""
     embeddings = []
 
@@ -2042,7 +2043,7 @@ def generate_embeddings_batch(client, texts, batch_size=16):
                 )
                 batch_embeddings = [item.embedding for item in response.data]
                 embeddings.extend(batch_embeddings)
-                time.sleep(0.5)
+                time.sleep(1)  # Aumentando o tempo de espera para 1 segundo
                 break
             except Exception as e:
                 if attempt < retries - 1:
@@ -2262,14 +2263,16 @@ def main_enhanced_extraction():
         # PASSO 4: Mostrar resumo
         print_enhanced_summary(schema)
 
-        # PASSO 5: Salvar schema em arquivo JSON
+        # PASSO 5: Salvar schema em JSON
         schema_filename = f"firebird_schema_enhanced_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
         with open(schema_filename, 'w', encoding='utf-8') as f:
             json.dump(schema, f, indent=2, ensure_ascii=False, default=str)
         logger.info(f"💾 Schema salvo em: {schema_filename}")
+        checkpoint_mgr.save_schema(schema)
+        checkpoint_mgr.save_progress("schema_saved", {"file": schema_filename})
 
         # PASSO 6: Verificar se deve processar embeddings
-        process_embeddings = True
+        process_embeddings = False  # Desativado por padrão - usar script separado
         try:
             # Verificar se as APIs estão disponíveis
             if OpenAI is None or Pinecone is None:
