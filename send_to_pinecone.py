@@ -376,11 +376,17 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
     """
     descriptions = []
     logger.info("Criando descrições enriquecidas para vetorização...")
+    logger.info(f"Schema contém: {len(schema.get('tables', {}))} tabelas, "
+                f"{len(schema.get('views', {}))} views, "
+                f"{len(schema.get('procedures', []))} procedures, "
+                f"{len(schema.get('triggers', []))} triggers, "
+                f"{len(schema.get('relationships', []))} relacionamentos")
 
     # Processar tabelas
     tables = schema.get('tables', {})
     for table_name, table_data in tables.items():
         if not isinstance(table_data, dict):
+            logger.warning(f"Tabela {table_name} tem dados inválidos (não é dict)")
             continue
 
         try:
@@ -393,6 +399,7 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
                     'source_data': table_data
                 }
             })
+            logger.debug(f"Descrição criada para tabela: {table_name}")
         except Exception as e:
             logger.warning(f"Erro ao processar tabela {table_name}: {e}")
             continue
@@ -401,6 +408,7 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
     views = schema.get('views', {})
     for view_name, view_data in views.items():
         if not isinstance(view_data, dict):
+            logger.warning(f"View {view_name} tem dados inválidos (não é dict)")
             continue
 
         try:
@@ -413,14 +421,17 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
                     'source_data': view_data
                 }
             })
+            logger.debug(f"Descrição criada para view: {view_name}")
         except Exception as e:
             logger.warning(f"Erro ao processar view {view_name}: {e}")
             continue
 
     # Processar procedures (lista)
     procedures = schema.get('procedures', [])
+    logger.info(f"Processando {len(procedures)} procedures")
     for i, procedure in enumerate(procedures):
         if procedure is None or not isinstance(procedure, dict):
+            logger.warning(f"Procedure {i} tem dados inválidos")
             continue
 
         try:
@@ -434,14 +445,17 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
                     'source_data': procedure
                 }
             })
+            logger.debug(f"Descrição criada para procedure: {proc_name}")
         except Exception as e:
             logger.warning(f"Erro ao processar procedure {i}: {e}")
             continue
 
     # Processar triggers (lista)
     triggers = schema.get('triggers', [])
+    logger.info(f"Processando {len(triggers)} triggers")
     for i, trigger in enumerate(triggers):
         if trigger is None or not isinstance(trigger, dict):
+            logger.warning(f"Trigger {i} tem dados inválidos")
             continue
 
         try:
@@ -455,14 +469,17 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
                     'source_data': trigger
                 }
             })
+            logger.debug(f"Descrição criada para trigger: {trigger_name}")
         except Exception as e:
             logger.warning(f"Erro ao processar trigger {i}: {e}")
             continue
 
     # Processar relacionamentos (lista)
     relationships = schema.get('relationships', [])
+    logger.info(f"Processando {len(relationships)} relacionamentos")
     for i, relationship in enumerate(relationships):
         if relationship is None or not isinstance(relationship, dict):
+            logger.warning(f"Relacionamento {i} tem dados inválidos")
             continue
 
         try:
@@ -475,6 +492,7 @@ def create_enriched_vector_descriptions(schema: Dict[str, Any]) -> List[Dict[str
                     'source_data': relationship
                 }
             })
+            logger.debug(f"Descrição criada para relacionamento: {relationship.get('constraint_name', f'relationship_{i}')}")
         except Exception as e:
             logger.warning(f"Erro ao processar relacionamento {i}: {e}")
             continue
@@ -490,35 +508,60 @@ def generate_embeddings_batch(client: OpenAI, descriptions: List[Dict[str, Any]]
     texts = [desc['text'] for desc in descriptions]
 
     logger.info(f"Gerando embeddings para {len(texts)} textos em lotes de {batch_size}")
+    logger.debug(f"Exemplo de texto (1º item): {texts[0][:200] if texts else 'Nenhum texto'}")
 
     for i in tqdm(range(0, len(texts), batch_size), desc="Gerando embeddings"):
         batch = texts[i:i + batch_size]
+        batch_num = i // batch_size + 1
+        total_batches = (len(texts) + batch_size - 1) // batch_size
+
+        logger.debug(f"Processando lote {batch_num}/{total_batches} com {len(batch)} textos")
+        
+        # Verificar tamanhos dos textos no batch
+        for j, text in enumerate(batch):
+            if len(text) > 10000:  # Limite aproximado para embeddings
+                logger.warning(f"Texto muito longo no lote {batch_num}, item {j}: {len(text)} caracteres")
+                logger.debug(f"Amostra do texto longo: {text[:200]}")
 
         for attempt in range(MAX_RETRIES):
             try:
+                logger.debug(f"Gerando embeddings para lote {batch_num}")
                 response = client.embeddings.create(
                     model=EMBEDDING_MODEL,
                     input=batch
                 )
                 batch_embeddings = [item.embedding for item in response.data]
                 embeddings.extend(batch_embeddings)
+                
+                logger.debug(f"Lote {batch_num}: gerados {len(batch_embeddings)} embeddings")
+                
+                # Verificar dimensões dos embeddings
+                for j, emb in enumerate(batch_embeddings):
+                    if len(emb) != EMBEDDING_DIMENSION:
+                        logger.warning(f"Lote {batch_num}, embedding {j}: dimensão incorreta {len(emb)}, esperado {EMBEDDING_DIMENSION}")
 
                 # Rate limiting mais conservador
                 time.sleep(RETRY_DELAY)
                 break
 
             except Exception as e:
+                logger.warning(f"Erro no lote {batch_num}, tentativa {attempt + 1}: {e}")
                 if attempt < MAX_RETRIES - 1:
                     delay = RETRY_DELAY * (2 ** attempt)
-                    logger.warning(f"Erro no lote {i // batch_size + 1}, tentativa {attempt + 1}: {e}. "
-                                   f"Tentando novamente em {delay}s...")
+                    logger.warning(f"Tentando novamente em {delay}s...")
                     time.sleep(delay)
                 else:
-                    logger.error(f"Falha final no lote {i // batch_size + 1}: {e}")
+                    logger.error(f"Falha final no lote {batch_num}: {e}")
                     # Adicionar embeddings None para manter o índice
                     embeddings.extend([None] * len(batch))
 
     logger.info(f"Gerados {sum(1 for e in embeddings if e is not None)} embeddings válidos de {len(embeddings)} total")
+    
+    # Verificar embeddings None
+    none_count = sum(1 for e in embeddings if e is None)
+    if none_count > 0:
+        logger.warning(f"{none_count} embeddings são None")
+        
     return embeddings
 
 
@@ -551,9 +594,10 @@ def prepare_metadata(source_data: Dict[str, Any], object_type: str, name: str) -
                     avg_null = sum(null_percentages) / len(null_percentages)
                     data_quality_score = max(0, 100 - avg_null)
 
-            metadata.update({
-                'category': business_context.get('category', 'unknown')[:50],
-                'purpose': truncate_text(safe_get_string(business_context.get('purpose')), 200),
+            # Adicionar campos ao metadata apenas se não forem None
+            table_metadata = {
+                'category': business_context.get('category', 'unknown')[:50] if business_context.get('category') else 'unknown',
+                'purpose': truncate_text(safe_get_string(business_context.get('purpose')), 200) if business_context.get('purpose') else '',
                 'importance_score': min(100, max(0, business_context.get('importance_score', 0))),
                 'column_count': len(source_data.get('columns', [])),
                 'has_primary_key': len(constraints.get('primary_keys', [])) > 0,
@@ -564,7 +608,14 @@ def prepare_metadata(source_data: Dict[str, Any], object_type: str, name: str) -
                 'table_size_kb': statistics.get('table_size_kb', 0),
                 'data_quality_score': int(data_quality_score),
                 'has_data_samples': data_samples.get('sample_count', 0) > 0,
-            })
+            }
+            
+            # Filtrar valores None e verificar tipos aceitos pelo Pinecone
+            for key, value in table_metadata.items():
+                serialized_value = serialize_for_pinecone(value)
+                if (isinstance(serialized_value, (str, int, float, bool)) or 
+                    (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                    metadata[key] = serialized_value
 
             # Tags de busca mais ricas
             tags = [name.lower(), object_type]
@@ -580,40 +631,73 @@ def prepare_metadata(source_data: Dict[str, Any], object_type: str, name: str) -
             metadata['search_tags'] = ' '.join(tags)
 
         elif object_type == 'view':
-            metadata.update({
-                'description': truncate_text(safe_get_string(source_data.get('description')), 200),
+            view_metadata = {
+                'description': truncate_text(safe_get_string(source_data.get('description')), 200) if source_data.get('description') else '',
                 'complexity_score': source_data.get('complexity_score', 0),
                 'has_definition': bool(source_data.get('definition')),
                 'search_tags': f"{name.lower()} view database_view"
-            })
+            }
+            
+            # Filtrar valores None e verificar tipos aceitos pelo Pinecone
+            for key, value in view_metadata.items():
+                serialized_value = serialize_for_pinecone(value)
+                if (isinstance(serialized_value, (str, int, float, bool)) or 
+                    (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                    metadata[key] = serialized_value
 
         elif object_type in ['procedure', 'trigger']:
-            metadata.update({
+            common_metadata = {
                 'complexity_score': source_data.get('complexity_score', 0),
                 'has_definition': bool(source_data.get('source')),
-            })
+            }
+            
+            # Filtrar valores None e verificar tipos aceitos pelo Pinecone
+            for key, value in common_metadata.items():
+                serialized_value = serialize_for_pinecone(value)
+                if (isinstance(serialized_value, (str, int, float, bool)) or 
+                    (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                    metadata[key] = serialized_value
 
             if object_type == 'procedure':
-                metadata.update({
+                proc_metadata = {
                     'input_parameters': source_data.get('input_parameters', 0),
                     'output_parameters': source_data.get('output_parameters', 0),
                     'tables_referenced_count': len(source_data.get('tables_referenced', [])),
-                })
+                }
+                # Filtrar valores None e verificar tipos aceitos pelo Pinecone
+                for key, value in proc_metadata.items():
+                    serialized_value = serialize_for_pinecone(value)
+                    if (isinstance(serialized_value, (str, int, float, bool)) or 
+                        (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                        metadata[key] = serialized_value
             else:  # trigger
-                metadata.update({
-                    'timing': source_data.get('timing', 'UNKNOWN')[:20],
-                    'event': source_data.get('event', 'UNKNOWN')[:20],
+                trigger_metadata = {
+                    'timing': source_data.get('timing', 'UNKNOWN')[:20] if source_data.get('timing') else 'UNKNOWN',
+                    'event': source_data.get('event', 'UNKNOWN')[:20] if source_data.get('event') else 'UNKNOWN',
                     'active': source_data.get('active', True),
-                })
+                }
+                # Filtrar valores None e verificar tipos aceitos pelo Pinecone
+                for key, value in trigger_metadata.items():
+                    serialized_value = serialize_for_pinecone(value)
+                    if (isinstance(serialized_value, (str, int, float, bool)) or 
+                        (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                        metadata[key] = serialized_value
         
         elif object_type == 'relationship':
-            metadata.update({
-                'from_table': source_data.get('from_table', 'unknown')[:50],
-                'to_table': source_data.get('to_table', 'unknown')[:50],
-                'relationship_type': source_data.get('type', 'unknown')[:20],
-                'confidence': source_data.get('confidence', 'unknown')[:20],
+            rel_metadata = {
+                'from_table': source_data.get('from_table', 'unknown')[:50] if source_data.get('from_table') else 'unknown',
+                'to_table': source_data.get('to_table', 'unknown')[:50] if source_data.get('to_table') else 'unknown',
+                'relationship_type': source_data.get('type', 'unknown')[:20] if source_data.get('type') else 'unknown',
+                'confidence': source_data.get('confidence', 'unknown')[:20] if source_data.get('confidence') else 'unknown',
                 'search_tags': f"{name.lower()} relationship foreign_key"
-            })
+            }
+            
+            # Filtrar valores None e verificar tipos aceitos pelo Pinecone
+            for key, value in rel_metadata.items():
+                serialized_value = serialize_for_pinecone(value)
+                if (isinstance(serialized_value, (str, int, float, bool)) or 
+                    (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                    metadata[key] = serialized_value
 
     except Exception as e:
         logger.warning(f"Erro ao preparar metadados para {name}: {e}")
@@ -624,7 +708,7 @@ def prepare_metadata(source_data: Dict[str, Any], object_type: str, name: str) -
         logger.warning(f"Metadados muito grandes para {name}, truncando...")
         # Remover campos menos importantes se necessário
         for field in ['purpose', 'description', 'search_tags']:
-            if field in metadata:
+            if field in metadata and metadata[field]:
                 metadata[field] = metadata[field][:100]
 
     return metadata
@@ -634,22 +718,29 @@ def serialize_for_pinecone(obj, max_depth=3):
     """
     Serializa objetos para serem compatíveis com Pinecone.
     Pinecone aceita strings, números, booleanos e listas/objetos desses tipos.
+    Valores null devem ser removidos ou convertidos.
+    Objetos dict devem ser convertidos para strings JSON.
     """
     if max_depth <= 0:
-        return str(obj)
+        return str(obj) if obj is not None else ""
     
     if obj is None:
-        return None
+        return ""  # Converter null para string vazia em vez de None
     elif isinstance(obj, (str, int, float, bool)):
         return obj
     elif isinstance(obj, (list, tuple)):
-        return [serialize_for_pinecone(item, max_depth-1) for item in obj]
+        serialized_list = [serialize_for_pinecone(item, max_depth-1) for item in obj]
+        # Remover valores None da lista
+        return [item for item in serialized_list if item is not None]
     elif isinstance(obj, dict):
-        return {key: serialize_for_pinecone(value, max_depth-1) 
-                for key, value in obj.items() 
-                if isinstance(key, str)}
+        # Se for um dict, converter para string JSON
+        try:
+            return json.dumps(obj, ensure_ascii=False)
+        except (TypeError, ValueError):
+            # Se não conseguir serializar como JSON, converter para string
+            return str(obj)
     else:
-        return str(obj)
+        return str(obj) if obj is not None else ""
 
 
 def prepare_data_for_upload(descriptions: List[Dict[str, Any]], 
@@ -697,6 +788,12 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
     embedding_index = 0
 
     logger.info("Preparando dados enriquecidos para upload...")
+    logger.info(f"Schema contém: {len(schema.get('tables', {}))} tabelas, "
+                f"{len(schema.get('views', {}))} views, "
+                f"{len(schema.get('procedures', []))} procedures, "
+                f"{len(schema.get('triggers', []))} triggers, "
+                f"{len(schema.get('relationships', []))} relacionamentos")
+    logger.info(f"Recebemos {len(embeddings)} embeddings")
 
     # Preparar tabelas com metadados ricos
     for table_name, table_data in schema.get('tables', {}).items():
@@ -709,15 +806,19 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
             # Adicionar todos os metadados da tabela
             for key, value in table_data.items():
                 if key != 'columns':  # Colunas serão serializadas separadamente
-                    if isinstance(value, (dict, list)):
-                        metadata[key] = serialize_for_pinecone(value)
-                    else:
-                        metadata[key] = value
+                    serialized_value = serialize_for_pinecone(value)
+                    # Verificar se o valor serializado é de um tipo aceito pelo Pinecone
+                    if (isinstance(serialized_value, (str, int, float, bool)) or 
+                        (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                        metadata[key] = serialized_value
             
             # Serializar colunas
             columns = table_data.get('columns', [])
             if columns:
-                metadata['columns'] = serialize_for_pinecone(columns)
+                serialized_columns = serialize_for_pinecone(columns)
+                if (isinstance(serialized_columns, (str, int, float, bool)) or 
+                    (isinstance(serialized_columns, list) and all(isinstance(item, str) for item in serialized_columns))):
+                    metadata['columns'] = serialized_columns
 
             if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
                 data.append({
@@ -725,6 +826,9 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                     'values': embeddings[embedding_index],
                     'metadata': metadata
                 })
+                logger.debug(f"Adicionado tabela {table_name} com embedding {embedding_index}")
+            else:
+                logger.warning(f"Tabela {table_name}: sem embedding válido (índice {embedding_index})")
             embedding_index += 1
 
     # Preparar views
@@ -737,10 +841,11 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
             
             # Adicionar todos os metadados da view
             for key, value in view_data.items():
-                if isinstance(value, (dict, list)):
-                    metadata[key] = serialize_for_pinecone(value)
-                else:
-                    metadata[key] = value
+                serialized_value = serialize_for_pinecone(value)
+                # Verificar se o valor serializado é de um tipo aceito pelo Pinecone
+                if (isinstance(serialized_value, (str, int, float, bool)) or 
+                    (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                    metadata[key] = serialized_value
 
             if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
                 data.append({
@@ -748,6 +853,9 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                     'values': embeddings[embedding_index],
                     'metadata': metadata
                 })
+                logger.debug(f"Adicionado view {view_name} com embedding {embedding_index}")
+            else:
+                logger.warning(f"View {view_name}: sem embedding válido (índice {embedding_index})")
             embedding_index += 1
 
     # Processar procedures
@@ -767,10 +875,11 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                 
                 # Adicionar todos os metadados da procedure
                 for key, value in procedure.items():
-                    if isinstance(value, (dict, list)):
-                        metadata[key] = serialize_for_pinecone(value)
-                    else:
-                        metadata[key] = value
+                    serialized_value = serialize_for_pinecone(value)
+                    # Verificar se o valor serializado é de um tipo aceito pelo Pinecone
+                    if (isinstance(serialized_value, (str, int, float, bool)) or 
+                        (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                        metadata[key] = serialized_value
                 
                 if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
                     data.append({
@@ -778,6 +887,9 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                         'values': embeddings[embedding_index],
                         'metadata': metadata
                     })
+                    logger.debug(f"Adicionado procedure {proc_name} com embedding {embedding_index}")
+                else:
+                    logger.warning(f"Procedure {proc_name}: sem embedding válido (índice {embedding_index})")
             embedding_index += 1
 
     # Processar triggers
@@ -797,17 +909,21 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                 
                 # Adicionar todos os metadados do trigger
                 for key, value in trigger.items():
-                    if isinstance(value, (dict, list)):
-                        metadata[key] = serialize_for_pinecone(value)
-                    else:
-                        metadata[key] = value
+                    serialized_value = serialize_for_pinecone(value)
+                    # Verificar se o valor serializado é de um tipo aceito pelo Pinecone
+                    if (isinstance(serialized_value, (str, int, float, bool)) or 
+                        (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                        metadata[key] = serialized_value
                 
                 if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
                     data.append({
                         'id': f"trigger_{trigger_name}",
-                        'values': embeddings[embedding_index],
+                    'values': embeddings[embedding_index],
                         'metadata': metadata
                     })
+                    logger.debug(f"Adicionado trigger {trigger_name} com embedding {embedding_index}")
+                else:
+                    logger.warning(f"Trigger {trigger_name}: sem embedding válido (índice {embedding_index})")
             embedding_index += 1
 
     # Processar relacionamentos
@@ -827,10 +943,11 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                 
                 # Adicionar todos os metadados do relacionamento
                 for key, value in relationship.items():
-                    if isinstance(value, (dict, list)):
-                        metadata[key] = serialize_for_pinecone(value)
-                    else:
-                        metadata[key] = value
+                    serialized_value = serialize_for_pinecone(value)
+                    # Verificar se o valor serializado é de um tipo aceito pelo Pinecone
+                    if (isinstance(serialized_value, (str, int, float, bool)) or 
+                        (isinstance(serialized_value, list) and all(isinstance(item, str) for item in serialized_value))):
+                        metadata[key] = serialized_value
                 
                 if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
                     data.append({
@@ -838,10 +955,23 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
                         'values': embeddings[embedding_index],
                         'metadata': metadata
                     })
+                    logger.debug(f"Adicionado relacionamento {rel_name} com embedding {embedding_index}")
+                else:
+                    logger.warning(f"Relacionamento {rel_name}: sem embedding válido (índice {embedding_index})")
             embedding_index += 1
 
     valid_data = [item for item in data if item['values'] is not None]
-    logger.info(f"Dados preparados para upload: {len(valid_data)}/{len(data)}")
+    logger.info(f"Dados preparados para upload: {len(valid_data)}/{len(data)} itens válidos")
+    
+    # Verificar dimensões dos embeddings
+    valid_embeddings = [item for item in valid_data if len(item.get('values', [])) == EMBEDDING_DIMENSION]
+    logger.info(f"Embeddings com dimensões corretas ({EMBEDDING_DIMENSION}): {len(valid_embeddings)}/{len(valid_data)}")
+    
+    if len(valid_embeddings) != len(valid_data):
+        logger.warning("Alguns embeddings possuem dimensões incorretas")
+        for item in valid_data:
+            if len(item.get('values', [])) != EMBEDDING_DIMENSION:
+                logger.warning(f"Item {item.get('id')} possui {len(item.get('values', []))} dimensões, esperado {EMBEDDING_DIMENSION}")
 
     return valid_data
 
@@ -892,11 +1022,14 @@ def upload_to_pinecone(pc, index_name: str, data: List[Dict[str, Any]],
     """Upload para Pinecone com tratamento robusto de erros."""
 
     try:
+        logger.info(f"Iniciando upload para o índice '{index_name}' com {len(data)} itens")
+        
         # Criar índice se necessário
         if not create_pinecone_index(pc, index_name):
             raise PineconeUploadError("Falha ao criar/verificar índice")
 
         # Conectar ao índice
+        logger.info("Conectando ao índice...")
         index = pc.Index(index_name)
 
         # Verificar stats do índice
@@ -910,14 +1043,20 @@ def upload_to_pinecone(pc, index_name: str, data: List[Dict[str, Any]],
         successful_uploads = 0
         failed_uploads = 0
 
+        logger.info(f"Iniciando upload de {len(data)} itens em lotes de {batch_size}")
         for i in tqdm(range(0, len(data), batch_size), desc="Carregando no Pinecone"):
             batch = data[i:i + batch_size]
-
+            batch_num = i // batch_size + 1
+            total_batches = (len(data) + batch_size - 1) // batch_size
+            
+            logger.debug(f"Processando lote {batch_num}/{total_batches} com {len(batch)} itens")
+            
             for attempt in range(MAX_RETRIES):
                 try:
                     if batch:
                         # Validar batch antes do upload
                         valid_batch = []
+                        invalid_items = []
                         for item in batch:
                             if (isinstance(item.get('id'), str) and
                                     isinstance(item.get('values'), list) and
@@ -925,12 +1064,26 @@ def upload_to_pinecone(pc, index_name: str, data: List[Dict[str, Any]],
                                     isinstance(item.get('metadata'), dict)):
                                 valid_batch.append(item)
                             else:
+                                invalid_items.append({
+                                    'id': item.get('id', 'unknown'),
+                                    'has_valid_id': isinstance(item.get('id'), str),
+                                    'has_valid_values': isinstance(item.get('values'), list) and len(item.get('values', [])) == EMBEDDING_DIMENSION,
+                                    'has_valid_metadata': isinstance(item.get('metadata'), dict)
+                                })
                                 logger.warning(f"Item inválido ignorado: {item.get('id', 'unknown')}")
 
+                        if invalid_items:
+                            logger.warning(f"Lote {batch_num}: {len(invalid_items)} itens inválidos encontrados")
+                            for invalid_item in invalid_items:
+                                logger.debug(f"Item inválido detalhe: {invalid_item}")
+
                         if valid_batch:
+                            logger.debug(f"Enviando lote {batch_num} com {len(valid_batch)} itens válidos")
                             result = index.upsert(valid_batch)
                             successful_uploads += len(valid_batch)
-                            logger.debug(f"Lote {i // batch_size + 1} carregado: {result}")
+                            logger.debug(f"Lote {batch_num} carregado: {result}")
+                        else:
+                            logger.warning(f"Lote {batch_num}: nenhum item válido para enviar")
 
                     time.sleep(RETRY_DELAY)
                     break
@@ -938,11 +1091,11 @@ def upload_to_pinecone(pc, index_name: str, data: List[Dict[str, Any]],
                 except Exception as e:
                     if attempt < MAX_RETRIES - 1:
                         delay = RETRY_DELAY * (2 ** attempt)
-                        logger.warning(f"Erro no lote {i // batch_size + 1}, tentativa {attempt + 1}: {e}. "
+                        logger.warning(f"Erro no lote {batch_num}, tentativa {attempt + 1}: {e}. "
                                        f"Tentando novamente em {delay}s...")
                         time.sleep(delay)
                     else:
-                        logger.error(f"Falha final no lote {i // batch_size + 1}: {e}")
+                        logger.error(f"Falha final no lote {batch_num}: {e}")
                         failed_uploads += len(batch)
 
         # Stats finais
@@ -956,10 +1109,16 @@ def upload_to_pinecone(pc, index_name: str, data: List[Dict[str, Any]],
         except Exception as e:
             logger.warning(f"Não foi possível obter stats finais: {e}")
 
-        return failed_uploads == 0
+        success = failed_uploads == 0
+        if not success:
+            logger.error(f"Upload falhou com {failed_uploads} falhas em {failed_uploads + successful_uploads} itens totais")
+        else:
+            logger.info(f"Upload bem-sucedido: {successful_uploads} itens carregados")
+
+        return success
 
     except Exception as e:
-        logger.error(f"Erro durante upload: {e}")
+        logger.error(f"Erro durante upload: {e}", exc_info=True)
         raise PineconeUploadError(f"Falha no upload: {e}")
 
 
@@ -1049,6 +1208,41 @@ Exemplos de uso:
         else:
             logger.info(f"⬆️  Carregando {len(upload_data)} objetos no Pinecone...")
 
+            # Verificação adicional antes do upload
+            logger.info("Verificando dados antes do upload:")
+            logger.info(f"- Total de itens para upload: {len(upload_data)}")
+            
+            # Verificar itens com problemas
+            invalid_items = []
+            for i, item in enumerate(upload_data):
+                issues = []
+                if not isinstance(item.get('id'), str):
+                    issues.append("ID inválido")
+                if not isinstance(item.get('values'), list):
+                    issues.append("Valores não são lista")
+                elif len(item.get('values', [])) != EMBEDDING_DIMENSION:
+                    issues.append(f"Dimensão incorreta: {len(item.get('values', []))}")
+                if not isinstance(item.get('metadata'), dict):
+                    issues.append("Metadados não são dict")
+                
+                if issues:
+                    invalid_items.append((i, item.get('id'), issues))
+            
+            if invalid_items:
+                logger.warning(f"Encontrados {len(invalid_items)} itens inválidos:")
+                for idx, item_id, issues in invalid_items[:5]:  # Mostrar no máximo 5
+                    logger.warning(f"  Item {idx} (ID: {item_id}): {', '.join(issues)}")
+                if len(invalid_items) > 5:
+                    logger.warning(f"  ... e mais {len(invalid_items) - 5} itens inválidos")
+            
+            logger.info(f"- Itens válidos: {len(upload_data) - len(invalid_items)}/{len(upload_data)}")
+            
+            if upload_data and len(upload_data) > 0:
+                first_item = upload_data[0]
+                logger.debug(f"- Exemplo de ID do primeiro item: {first_item.get('id', 'N/A')}")
+                logger.debug(f"- Dimensões do embedding do primeiro item: {len(first_item.get('values', [])) if first_item.get('values') else 'N/A'}")
+                logger.debug(f"- Chaves de metadados do primeiro item: {list(first_item.get('metadata', {}).keys()) if first_item.get('metadata') else 'N/A'}")
+            
             success = upload_to_pinecone(
                 pc,
                 index_name,
@@ -1060,6 +1254,7 @@ Exemplos de uso:
                 logger.info(f"✅ Upload concluído com sucesso! {len(upload_data)} objetos no índice '{index_name}'")
             else:
                 logger.error("❌ Upload concluído com falhas")
+                logger.error(f"Detalhes do erro - Itens tentados: {len(upload_data)}")
                 return 1
 
         logger.info("=" * 60)

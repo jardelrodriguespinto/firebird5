@@ -91,6 +91,56 @@ Execute o script:
 python firebird_schema_to_pinecone.py
 ```
 
+## Como executar o script de envio para o Pinecone
+
+Após gerar o schema do banco de dados Firebird, você pode enviar os embeddings para o Pinecone usando o script `send_to_pinecone.py`.
+
+### Execução automática (recomendada)
+
+Para facilitar a execução, foram criados scripts auxiliares:
+
+**No Windows:**
+```cmd
+run_pinecone_upload.bat
+```
+
+**No Linux/macOS:**
+```bash
+chmod +x run_pinecone_upload.sh
+./run_pinecone_upload.sh
+```
+
+### Execução manual
+
+#### Execução básica
+
+```bash
+python send_to_pinecone.py firebird_schema_enhanced_20250823_120640.json
+```
+
+#### Execução com parâmetros adicionais
+
+```bash
+# Com tamanhos de lote personalizados
+python send_to_pinecone.py firebird_schema_enhanced_20250823_120640.json --batch-size 5 --upload-batch-size 20
+
+# Com nível de log mais detalhado
+python send_to_pinecone.py firebird_schema_enhanced_20250823_120640.json --log-level DEBUG
+
+# Modo de simulação (dry-run) - não envia dados para o Pinecone
+python send_to_pinecone.py firebird_schema_enhanced_20250823_120640.json --dry-run
+```
+
+### Requisitos
+
+Antes de executar, certifique-se de ter as variáveis de ambiente configuradas no arquivo `.env`:
+- `OPENAI_API_KEY`
+- `PINECONE_API_KEY`
+
+Opcionalmente, você também pode configurar:
+- `PINECONE_INDEX_NAME` (padrão: "firebird-schema-index")
+- `PINECONE_ENVIRONMENT` (padrão: "us-west-2")
+
 ## Conectando a um container Docker
 
 Se você estiver executando o Firebird 5 em um container Docker, precisará considerar os seguintes pontos:
