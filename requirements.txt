@@ -1,5 +1,6 @@
-# Nota: fdb pode precisar ser instalado separadamente devido a problemas de compatibilidade
-pinecone==5.4.2
-python-dotenv==1.0.1
-mistralai==1.9.3
-tqdm==4.66.1
+# Dependências do projeto Firebird Schema to Pinecone
+fdb>=2.0.0
+pinecone>=2.2.0
+python-dotenv>=1.0.0
+openai>=1.0.0
+tqdm>=4.65.0
