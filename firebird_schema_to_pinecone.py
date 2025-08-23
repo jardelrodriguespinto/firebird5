@@ -55,10 +55,19 @@ except ImportError:
     print("Aviso: Módulo dotenv não disponível.")
 
 try:
-    from pinecone import Pinecone
+    import pinecone
+    # Para versões mais recentes do Pinecone
+    if hasattr(pinecone, 'Pinecone'):
+        Pinecone = pinecone.Pinecone
+    else:
+        # Para versões mais antigas
+        from pinecone import Pinecone
 except ImportError:
-    Pinecone = None
-    print("Aviso: Módulo Pinecone não disponível.")
+    try:
+        from pinecone.grpc import PineconeGRPC as Pinecone
+    except ImportError:
+        Pinecone = None
+        print("Aviso: Módulo Pinecone não disponível.")
 try:
     from openai import OpenAI
 except ImportError:
@@ -1857,12 +1866,24 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
 
     # Preparar views
     for view_name, view_data in schema['views'].items():
+        # Tratar valores None nas descrições
+        description = view_data.get('description', '') or ''
+        if len(description) > 50:
+            description = description[:50] + "..."
+        elif not description:
+            description = 'N/A'
+        else:
+            description = description
+
+        definition = view_data.get('definition', 'N/A') or 'N/A'
+        complexity = view_data.get('complexity_score', 0) or 0
+        
         metadata = {
             'type': 'view',
             'name': view_name,
-            'description': (view_data.get('description', '') or '')[:200],
-            'complexity_score': view_data.get('complexity_score', 0),
-            'has_definition': 'not available' not in view_data.get('definition', '').lower(),
+            'description': description,
+            'complexity_score': complexity,
+            'has_definition': 'not available' not in definition.lower(),
             'search_tags': f"{view_name.lower()} view database_view"
         }
 
@@ -1874,114 +1895,83 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
             })
         embedding_index += 1
 
-    # Preparar procedures
-    for procedure in schema['procedures']:
+    # Processar procedures
+    for procedure in schema.get('procedures', []):
         if procedure is None:
             embedding_index += 1
             continue
             
-        proc_name = procedure['name']
-        source_analysis = procedure.get('source_analysis', {})
-
-        metadata = {
-            'type': 'procedure',
-            'name': proc_name,
-            'definition': procedure.get('source', '')[:500],
-            'complexity_score': source_analysis.get('complexity_score', 0),
-            'execution_complexity': source_analysis.get('estimated_execution_complexity', 'UNKNOWN'),
-            'input_parameters': procedure.get('input_parameters', 0),
-            'output_parameters': procedure.get('output_parameters', 0),
-            'operations': serialize_for_pinecone(source_analysis.get('operations', [])),
-            'tables_referenced': serialize_for_pinecone(source_analysis.get('tables_referenced', [])[:10]),
-            'has_loops': source_analysis.get('has_loops', False),
-            'has_conditions': source_analysis.get('has_conditions', False),
-            'has_exceptions': source_analysis.get('has_exceptions', False),
-            'search_tags': f"{proc_name.lower()} procedure stored_procedure business_logic"
-        }
-
-        if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
-            data.append({
-                'id': f"procedure_{proc_name}",
-                'values': embeddings[embedding_index],
-                'metadata': metadata
-            })
+        if isinstance(procedure, dict):
+            proc_name = procedure.get('name', f'procedure_{embedding_index}')
+            
+            # Garantir que 'source' seja uma string
+            source = procedure.get('source', '') or ''
+            definition = source[:500] + "..." if len(source) > 500 else source
+            
+            metadata = {
+                'type': 'procedure',
+                'name': proc_name,
+                'definition': definition,
+                'input_params': procedure.get('input_parameters', 0),
+                'output_params': procedure.get('output_parameters', 0),
+                'complexity': procedure.get('complexity_score', 0)
+            }
+            
+            # Criar descrição enriquecida para embedding
+            proc_description = f"""
+            Procedure: {proc_name}
+            Definition: {definition}
+            Input Parameters: {procedure.get('input_parameters', 0)}
+            Output Parameters: {procedure.get('output_parameters', 0)}
+            Complexity Score: {procedure.get('complexity_score', 0)}
+            Tables Referenced: {', '.join(procedure.get('tables_referenced', []))}
+            Operations: {', '.join(procedure.get('operations', []))}
+            """.strip()
+            
+            if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
+                data.append({
+                    'id': f"procedure_{proc_name}",
+                    'values': embeddings[embedding_index],
+                    'metadata': metadata
+                })
         embedding_index += 1
 
-    # Preparar triggers
-    for trigger in schema['triggers']:
+    # Processar triggers
+    for trigger in schema.get('triggers', []):
         if trigger is None:
             embedding_index += 1
             continue
             
-        metadata = {
-            'type': 'trigger',
-            'name': trigger['name'],
-            'table_name': trigger.get('table_name', ''),
-            'timing': trigger.get('timing', 'UNKNOWN'),
-            'event': trigger.get('event', 'UNKNOWN'),
-            'active': trigger.get('active', True),
-            'complexity_score': trigger.get('complexity_score', 0),
-            'description': (trigger.get('description', '') or '')[:200],
-            'search_tags': f"{trigger['name'].lower()} trigger {trigger.get('timing', '').lower()} {trigger.get('event', '').lower()}"
-        }
-        
-        # Adicionar informações detalhadas se disponíveis
-        if 'detailed_type' in trigger:
-            metadata['detailed_type'] = trigger['detailed_type']
-        if 'sequence_order' in trigger:
-            metadata['sequence_order'] = trigger['sequence_order']
-        if 'status' in trigger:
-            metadata['status'] = trigger['status']
-
-        if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
-            data.append({
-                'id': f"trigger_{trigger['name']}",
-                'values': embeddings[embedding_index],
-                'metadata': metadata
-            })
+        if isinstance(trigger, dict):
+            trigger_name = trigger.get('name', f'trigger_{embedding_index}')
+            
+            # Garantir que 'source' seja uma string
+            source = trigger.get('source', '') or ''
+            definition = source[:500] + "..." if len(source) > 500 else source
+            
+            metadata = {
+                'type': 'trigger',
+                'name': trigger_name,
+                'definition': definition,
+                'timing': trigger.get('timing', 'UNKNOWN'),
+                'event': trigger.get('event', 'UNKNOWN'),
+                'active': trigger.get('active', True),
+                'complexity': trigger.get('complexity_score', 0)
+            }
+            
+            if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
+                data.append({
+                    'id': f"trigger_{trigger_name}",
+                    'values': embeddings[embedding_index],
+                    'metadata': metadata
+                })
         embedding_index += 1
-
-    # Adicionar informações gerais do esquema como metadados separados
-    schema_metadata = {
-        'type': 'schema_overview',
-        'name': 'database_schema',
-        'total_tables': len(schema.get('tables', {})),
-        'total_views': len(schema.get('views', {})),
-        'total_procedures': len(schema.get('procedures', [])),
-        'total_triggers': len(schema.get('triggers', [])),
-        'total_foreign_keys': len(schema.get('detailed_foreign_keys', [])),
-        'total_dependencies': len(schema.get('dependencies', [])),
-        'extraction_date': schema.get('metadata', {}).get('extraction_date', ''),
-        'search_tags': 'schema database overview firebird'
-    }
-    
-    # Adicionar estatísticas de dependências se disponíveis
-    if schema.get('dependencies'):
-        dependency_types = {}
-        for dep in schema['dependencies']:
-            dep_type = dep.get('dependent_type', 'UNKNOWN')
-            dependency_types[dep_type] = dependency_types.get(dep_type, 0) + 1
-        schema_metadata['dependency_types'] = json.dumps(dependency_types)
-
-    # Adicionar estatísticas de índices se disponíveis
-    if schema.get('index_statistics'):
-        unique_indexes = sum(1 for idx in schema['index_statistics'] if idx.get('is_unique') == 'YES')
-        inactive_indexes = sum(1 for idx in schema['index_statistics'] if idx.get('status') == 'INACTIVE')
-        schema_metadata['unique_indexes'] = unique_indexes
-        schema_metadata['inactive_indexes'] = inactive_indexes
-
-    if embedding_index < len(embeddings) and embeddings[embedding_index] is not None:
-        data.append({
-            'id': 'schema_overview',
-            'values': embeddings[embedding_index],
-            'metadata': schema_metadata
-        })
-    embedding_index += 1
 
     valid_data = [item for item in data if item['values'] is not None]
     logger.info(f"Dados preparados para upload: {len(valid_data)}/{len(data)}")
 
     return valid_data
+
 import os
 import time
 from tqdm import tqdm
@@ -2462,17 +2452,19 @@ def generate_extraction_report(schema, embeddings=None):
     report.write("| Nome | Complexidade (linhas) | Descrição |\n")
     report.write("|------|----------------------:|-----------|\n")
     
-    for view_name, view_data in sorted(schema['views'].items()):
-        complexity = view_data.get('complexity_score', 0)
-        # Corrigindo o erro ao lidar com descrições None
-        description = view_data.get('description', '')
-        if description is None:
-            description = 'N/A'
-        elif len(description) > 50:
+    for view_name, view_data in schema.get('views', {}).items():
+        # Tratar valores None nas descrições
+        description = view_data.get('description', '') or ''
+        if len(description) > 50:
             description = description[:50] + "..."
+        elif not description:
+            description = 'N/A'
         else:
-            description = description or 'N/A'
-        
+            description = description
+
+        definition = view_data.get('definition', 'N/A') or 'N/A'
+        complexity = view_data.get('complexity_score', 0) or 0
+
         report.write(f"| {view_name} | {complexity} | {description} |\n")
 
     # Procedures
