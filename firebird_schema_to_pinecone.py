@@ -10,6 +10,7 @@ Script APRIMORADO para extrair esquema de banco de dados Firebird 5 com:
 """
 
 import sys
+import json
 
 # Configuração de logging melhorada
 import logging
@@ -58,14 +59,11 @@ try:
 except ImportError:
     Pinecone = None
     print("Aviso: Módulo Pinecone não disponível.")
-
 try:
     from openai import OpenAI
 except ImportError:
     OpenAI = None
     print("Aviso: Módulo OpenAI não disponível.")
-
-import json
 from tqdm import tqdm
 import re
 import statistics
@@ -1984,10 +1982,18 @@ def prepare_enhanced_data_for_upload(schema, embeddings):
     logger.info(f"Dados preparados para upload: {len(valid_data)}/{len(data)}")
 
     return valid_data
+import os
+import time
+from tqdm import tqdm
+from openai import OpenAI
+import pinecone
+
+logger = logging.getLogger(__name__)
 
 
 def upload_to_pinecone(pc, index_name, data):
-    """MANTIDO: Upload para Pinecone com batching."""
+    """Upload para Pinecone com batching."""
+    # Verificar se o índice existe, se não, criar
     existing_indexes = pc.list_indexes()
     if index_name not in [idx['name'] for idx in existing_indexes]:
         pc.create_index(
@@ -2059,16 +2065,53 @@ def generate_embeddings_batch(client, texts, batch_size=16):
     return embeddings
 
 
+def generate_embeddings_batch_mistral(client, texts, batch_size=16):
+    """MANTIDO: Geração de embeddings em lotes."""
+    embeddings = []
+
+    for i in tqdm(range(0, len(texts), batch_size), desc="Gerando embeddings"):
+        batch = texts[i:i + batch_size]
+        retries = 3
+
+        for attempt in range(retries):
+            try:
+                response = client.embeddings.create(model="mistral-embed", inputs=batch)
+                batch_embeddings = [item.embedding for item in response.data]
+                embeddings.extend(batch_embeddings)
+                time.sleep(0.5)
+                break
+            except Exception as e:
+                if attempt < retries - 1:
+                    logger.warning(f"Erro no lote {i // batch_size + 1}, tentativa {attempt + 1}: {e}")
+                    time.sleep(2 ** attempt)
+                else:
+                    logger.error(f"Falha final no lote {i // batch_size + 1}: {e}")
+                    embeddings.extend([None] * len(batch))
+
+    return embeddings
+
+
+def initialize_mistral():
+    """MANTIDO: Inicialização Mistral."""
+    api_key = os.getenv("MISTRAL_API_KEY")
+    if not api_key:
+        raise ValueError("MISTRAL_API_KEY não encontrada nas variáveis de ambiente")
+
+    from mistralai import Mistral
+    client = Mistral(api_key=api_key)
+    logger.info("Cliente Mistral AI inicializado.")
+    return client
+
 def initialize_pinecone():
     """Inicialização Pinecone."""
     if Pinecone is None:
         raise ImportError("O módulo Pinecone não está disponível.")
 
     api_key = os.getenv("PINECONE_API_KEY")
-    index_name = os.getenv("PINECONE_INDEX_NAME")
+    index_name = os.getenv("PINECONE_INDEX_NAME", "firebird-schema-index")
 
-    if not api_key or not index_name:
-        raise ValueError("Configurações do Pinecone incompletas nas variáveis de ambiente")
+    if not api_key:
+        raise ValueError("PINECONE_API_KEY não encontrada nas variáveis de ambiente")
 
     pc = Pinecone(api_key=api_key)
     logger.info("Cliente Pinecone inicializado.")
